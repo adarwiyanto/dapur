@@ -1,9 +1,10 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/helpers.php';
+require_once __DIR__.'/hope_schema.php';
 
 const HOPE_API = 'https://hopenoodles.my.id/api/dapur.php';
-function hope_enabled(): bool { return table_exists('hope_products') && table_exists('hope_receipts'); }
+function hope_enabled(): bool { return !hope_schema_missing(db()); }
 function hope_request_id(): string { return bin2hex(random_bytes(16)); }
 function hope_number(string $prefix): string { return $prefix.'-'.date('Ymd').'-'.strtoupper(bin2hex(random_bytes(8))); }
 function hope_tx(callable $fn) {
@@ -152,7 +153,8 @@ function hope_receive(string $no,array $r): void {
     });
 }
 function hope_revenue(string $start,string $end): array {
-    if(!hope_enabled()) return ['amount'=>0.0,'count'=>0];
+    // A missing unrelated module table must not hide receipts already recognized.
+    if(!table_exists('hope_receipts')) return ['amount'=>0.0,'count'=>0];
     $r=one('SELECT COALESCE(SUM(amount),0) amount,COUNT(*) count FROM hope_receipts WHERE received_at>=? AND received_at<?',[$start,$end]);
     return ['amount'=>(float)$r['amount'],'count'=>(int)$r['count']];
 }

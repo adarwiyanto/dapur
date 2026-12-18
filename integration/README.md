@@ -1,10 +1,14 @@
-# Dapur – HOPe integration (review/staging)
+# Dapur - HOPe integration (review/staging)
 
 Do not deploy either repository independently without the coordinated migration.
 The files under `integration/hope/` are the companion HOPe repo files, not Dapur routes.
 
 1. Back up both databases and test against copies. Apply Dapur
    `updates/20261218_hope_engine.sql` and HOPe `db/updates_dapur_receipts.sql`.
+   Alternatively, after deploying the migration hotfix, log in as Owner on each
+   application. Open Penerimaan Dapur Adena in HOPe and Produksi HOPE in Dapur,
+   confirm the database backup and use the activation button. It creates only
+   missing integration tables; partial migrations can be retried.
 2. Set a shared high-entropy secret of at least 32 characters as
    `HOPE_DAPUR_API_TOKEN` in both server environments. Never commit it.
 3. Deploy the companion HOPe files at their relative paths. Grant inventory approval
