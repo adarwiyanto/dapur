@@ -37,4 +37,22 @@ function stock_qty_map(string $type, array $ids=[]): array {
  foreach($ids as $id) if(!array_key_exists($id,$map)) $map[$id]=0.0;
  return $map;
 }
-function add_ledger(string $type,int $id,string $trans,string $ref,int $refid,float $in,float $out,?float $cost,string $note='',?int $uid=null): void { $st=db()->prepare('INSERT INTO stock_ledger(item_type,item_id,trans_type,ref_table,ref_id,qty_in,qty_out,unit_cost,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,NOW())'); $st->execute([$type,$id,$trans,$ref,$refid,$in,$out,$cost,$note,$uid]); }
+// Locking read avoids a stale MVCC snapshot following a concurrent production.
+function inventory_current_qty(string $type,int $id): float {
+ if(!db()->inTransaction()) throw new LogicException('Inventory lock membutuhkan transaksi.');
+ $rows=all('SELECT qty_in,qty_out FROM stock_ledger WHERE item_type=? AND item_id=? FOR UPDATE',[$type,$id]);
+ $qty=0.0; foreach($rows as $r) $qty+=(float)$r['qty_in']-(float)$r['qty_out']; return $qty;
+}
+function add_ledger(string $type,int $id,string $trans,string $ref,int $refid,float $in,float $out,?float $cost,string $note='',?int $uid=null): void {
+ $own=$type==='raw'&&!db()->inTransaction();
+ if($own) db()->beginTransaction();
+ try {
+  if($type==='raw'){
+   if(!one('SELECT id FROM raw_materials WHERE id=? FOR UPDATE',[$id])) throw new DomainException('Bahan baku tidak ditemukan.');
+   if($out>0 && inventory_current_qty('raw',$id)+0.00001<$out) throw new DomainException('Stok bahan tidak cukup.');
+  }
+  $st=db()->prepare('INSERT INTO stock_ledger(item_type,item_id,trans_type,ref_table,ref_id,qty_in,qty_out,unit_cost,note,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,NOW())');
+  $st->execute([$type,$id,$trans,$ref,$refid,$in,$out,$cost,$note,$uid]);
+  if($own) db()->commit();
+ }catch(Throwable $e){if($own&&db()->inTransaction())db()->rollBack();throw $e;}
+}

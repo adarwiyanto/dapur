@@ -1,0 +1,17 @@
+name: HOPE integration checks
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax
+        run: |
+          php -v
+          find admin api core integration tools tests -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Standalone engine checks
+        run: php tests/hope_engine_test.php
+      - name: JavaScript syntax
+        run: node --check assets/hope-theme.js
