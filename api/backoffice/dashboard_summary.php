@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../core/api_pairing.php';
+require_once __DIR__ . '/../../core/hope_engine.php';
 pairing_auth('readonly');
 $today=date('Y-m-d');$tomorrow=date('Y-m-d',strtotime($today.' +1 day'));$yesterday=date('Y-m-d',strtotime($today.' -1 day'));$twoDaysAgo=date('Y-m-d',strtotime($today.' -2 day'));$customStart=trim((string)($_GET['start_date']??$today));$customEnd=trim((string)($_GET['end_date']??$today));if(!preg_match('/^\d{4}-\d{2}-\d{2}$/',$customStart))$customStart=$today;if(!preg_match('/^\d{4}-\d{2}-\d{2}$/',$customEnd))$customEnd=$today;if($customEnd<$customStart){$tmp=$customStart;$customStart=$customEnd;$customEnd=$tmp;}$customEndExclusive=date('Y-m-d',strtotime($customEnd.' +1 day'));$month=trim((string)($_GET['month']??date('Y-m')));if(!preg_match('/^\d{4}-\d{2}$/',$month))$month=date('Y-m');$start=$month.'-01';$end=date('Y-m-d',strtotime($start.' +1 month'));
 $name=(string)setting('company_name','Dapur Adena');
@@ -21,5 +22,15 @@ $data['purchase_total_month']=$data['finance']['purchase_total'];$data['expense_
 
 try{$periods=['today'=>[$today,$tomorrow],'yesterday'=>[$yesterday,$today],'two_days_ago'=>[$twoDaysAgo,$yesterday],'custom'=>[$customStart,$customEndExclusive]];foreach($periods as $key=>$bounds){$st=db()->prepare("SELECT COUNT(*) transactions,COALESCE(SUM(total_amount),0) revenue,COALESCE(SUM(CASE WHEN sale_type='direct' THEN total_amount ELSE 0 END),0) direct_revenue,COALESCE(SUM(CASE WHEN sale_type='store_distribution' THEN total_amount ELSE 0 END),0) distribution_revenue FROM kitchen_sales_headers WHERE sale_date>=? AND sale_date<? AND status<>'cancelled'");$st->execute($bounds);$r=$st->fetch(PDO::FETCH_ASSOC)?:[];$data['sales_'.$key]=['transactions'=>(int)($r['transactions']??0),'revenue'=>(float)($r['revenue']??0),'direct_revenue'=>(float)($r['direct_revenue']??0),'distribution_revenue'=>(float)($r['distribution_revenue']??0)];$data['kitchen_revenue_'.$key]=(float)($r['revenue']??0);}}
 catch(Throwable $e){}
+$hope=hope_revenue($start,$end);
+$data['hope_revenue_month']=$hope['amount'];
+foreach(['dapur_omset_month','omset_dapur_bulan_ini','kitchen_revenue_month'] as $k) $data[$k]+=$hope['amount'];
+if($hope['count']) $data['kitchen_revenue_branches'][]=['name'=>'HOPE Noodles','store_name'=>'HOPE Noodles','kitchen_revenue_month'=>$hope['amount'],'internal_transfer'=>true];
+foreach(['today'=>[$today,$tomorrow],'yesterday'=>[$yesterday,$today],'two_days_ago'=>[$twoDaysAgo,$yesterday],'custom'=>[$customStart,$customEndExclusive]] as $key=>$bounds){
+ $h=hope_revenue($bounds[0],$bounds[1]);
+ $data['sales_'.$key]['transactions']=($data['sales_'.$key]['transactions']??0)+$h['count'];
+ foreach(['revenue','distribution_revenue'] as $k)$data['sales_'.$key][$k]=($data['sales_'.$key][$k]??0)+$h['amount'];
+ $data['kitchen_revenue_'.$key]=($data['kitchen_revenue_'.$key]??0)+$h['amount'];
+}
 $data['custom_period']=['start_date'=>$customStart,'end_date'=>$customEnd];
 pairing_ok(['data'=>$data]);

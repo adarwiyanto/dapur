@@ -66,7 +66,7 @@ $logStoreId = null;
 $sourceStoreId = null;
 $connection = null;
 
-if ($sourceType === 'hope') {
+if ($sourceType === 'hope') { import_json(['ok'=>false,'message'=>'Gunakan menu Sinkronisasi Produk HOPE.'],422);
     $connectionId = (int)($_POST['connection_id'] ?? 0);
     $connection = one("SELECT * FROM api_connections WHERE id=? AND status='active' AND (remote_system_type='hope' OR connection_type='hope') LIMIT 1", [$connectionId]);
     if (!$connection) import_json(['ok'=>false,'message'=>'Koneksi HOPe/HP tidak ditemukan atau belum aktif.'],404);
