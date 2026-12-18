@@ -1,5 +1,22 @@
 <?php
 // Included from the authenticated admin shell, with menu-level permissions.
+if($page==='hope_sync'){
+    if($_SERVER['REQUEST_METHOD']==='POST' && ($_POST['act']??'')==='diagnose'){
+        $_SESSION['hope_connection_report']=hope_connection_status();
+        redirect('?page=hope_sync');
+    }
+    $report=$_SESSION['hope_connection_report']??null;
+    echo '<section class="card"><h3>Status integrasi</h3><p>Database Dapur: <b>'.(hope_enabled()?'Aktif':'Belum aktif').'</b></p>';
+    echo '<p>Token server: <b>'.(hope_dapur_token_ready()?'Tersedia':'Belum dikonfigurasi').'</b></p>';
+    if(is_array($report)){
+        $remote=$report['remote']??null;
+        echo '<p>Terakhir diperiksa: '.e($report['checked_at']).'</p>';
+        echo '<p>API HOPe: <b>'.($remote?'Terhubung':'Belum terhubung').'</b></p>';
+        if($remote) echo '<p>Master HOPe: <b>'.(!empty($remote['catalog_ready'])?'Siap':'Belum siap').'</b> · Database penerimaan: <b>'.(!empty($remote['receipt_ready'])?'Aktif':'Belum aktif').'</b></p>';
+        if(!empty($report['error'])) echo '<p role="alert">'.e($report['error']).'</p>';
+    }
+    echo '<form method="post">'.csrf_field().'<input type="hidden" name="act" value="diagnose"><button class="btn light">Periksa koneksi</button></form></section>';
+}
 if(!hope_enabled()){
     if($_SERVER['REQUEST_METHOD']==='POST'&&($_POST['act']??'')==='install_hope_schema'){
         if(!is_owner()){http_response_code(403);exit('Akses ditolak.');}
@@ -19,7 +36,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         $act=(string)($_POST['act']??''); $id=(int)($_POST['product_id']??0);
         $allowed=['hope_sync'=>['sync','configure'],'hope_bom'=>['bom'],'hope_production'=>['produce'],'hope_nonbom'=>['produce'],'hope_history'=>['reverse'],'hope_shipments'=>['draft','dispatch','retry'],'hope_shipment_history'=>['dispatch','retry','cancel_draft']];
         if(!in_array($act,$allowed[$page]??[],true)) throw new DomainException('Aksi tidak diizinkan.');
-        if($act==='sync') hope_sync();
+        if($act==='sync') { $n=hope_sync(); flash('Sinkronisasi selesai untuk '.$n.' produk. Periksa riwayat status bila ada peringatan.'); }
         elseif($act==='configure'){
             $method=(string)($_POST['method']??''); if(!in_array($method,['bom','non_bom','ready'],true)) throw new DomainException('Metode tidak valid.');
             hope_tx(function()use($id,$method){hope_product($id);execq('UPDATE hope_products SET production_method=?,transfer_price=? WHERE id=?',[$method,hope_cost($_POST['transfer_price']??null),$id]);});
@@ -33,7 +50,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         elseif($act==='dispatch') hope_dispatch((int)($_POST['shipment_id']??0));
         elseif($act==='retry') hope_retry((int)($_POST['shipment_id']??0));
         elseif($act==='cancel_draft') execq("UPDATE hope_shipments SET status='cancelled' WHERE id=? AND status='draft'",[(int)($_POST['shipment_id']??0)]);
-        flash('Transaksi HOPE berhasil disimpan.');
+        if($act!=='sync') flash('Transaksi HOPE berhasil disimpan.');
     }catch(Throwable $ex){flash($ex->getMessage(),'err');}
     redirect('?page='.$page);
 }
@@ -41,7 +58,7 @@ $products=all('SELECT * FROM hope_products WHERE active=1 ORDER BY name');
 $raw=all('SELECT id,name,unit FROM raw_materials WHERE is_active=1 ORDER BY name');
 function hope_product_select(array $products): void {
     echo '<label>Produk HOPE<select name="product_id" required><option value="">Pilih produk</option>';
-    foreach($products as $p) echo '<option value="'.(int)$p['id'].'">'.e($p['name'].' � '.$p['unit'].' � stok '.dec(hope_stock((int)$p['id'])['qty'])).'</option>';
+    foreach($products as $p) echo '<option value="'.(int)$p['id'].'">'.e($p['name'].' · '.$p['unit'].' · stok '.dec(hope_stock((int)$p['id'])['qty'])).'</option>';
     echo '</select></label>';
 }
 function hope_raw_inputs(array $raw): void {
@@ -58,22 +75,25 @@ function hope_shipment_action(array $s,string $act,string $label): void {
     hope_form($act);echo '<input type="hidden" name="shipment_id" value="'.(int)$s['id'].'"><button class="btn light">'.e($label).'</button></form>';
 }
 if($page==='hope_dashboard'){
-    $last=one('SELECT * FROM hope_sync_logs ORDER BY id DESC LIMIT 1');$lastOk=one("SELECT created_at FROM hope_sync_logs WHERE status='ok' ORDER BY id DESC LIMIT 1");
+    $last=one('SELECT * FROM hope_sync_logs ORDER BY id DESC LIMIT 1');$lastOk=one("SELECT created_at FROM hope_sync_logs WHERE status IN ('ok','partial') ORDER BY id DESC LIMIT 1");
     $ready=0;$value=0;$parts=['bom'=>0,'non_bom'=>0,'ready'=>0];
     foreach($products as $p){$stock=hope_stock((int)$p['id']);if($stock['qty']>0){$ready++;$value+=$stock['value'];$parts[$p['production_method']]++;}}
     $stats=[['Produk HOPE',count($products)],['Produksi Hari Ini',(int)one("SELECT COUNT(*) n FROM hope_productions WHERE created_at>=CURDATE() AND reversed_at IS NULL AND method<>'ready'")['n']],['Stok Siap Kirim',$ready],['Pengiriman',(int)one("SELECT COUNT(*) n FROM hope_shipments WHERE dispatched_at IS NOT NULL")['n']],['Menunggu Penerimaan',(int)one("SELECT COUNT(*) n FROM hope_shipments WHERE status IN ('sent','partial','pending_sync','sync_failed')")['n']],['Nilai Persediaan',rupiah($value)]];
-    echo '<div class="hope-heading"><div><h2>Produksi HOPE</h2><p class="muted">Produksi dan pengiriman produk untuk HOPE Noodles</p></div><div class="hope-connection"><strong>'.e(!$last?'Belum tersinkronisasi':($last['status']==='ok'?'Sinkronisasi berhasil':'Sinkronisasi gagal')).'</strong><small>Integrasi otomatis � '.e($lastOk['created_at']??'-').'</small><a class="btn" href="?page=hope_sync">Sinkronisasi</a></div></div><div class="hope-stats">';
+    echo '<div class="hope-heading"><div><h2>Produksi HOPE</h2><p class="muted">Produksi dan pengiriman produk untuk HOPE Noodles</p></div><div class="hope-connection"><strong>'.e(!$last?'Belum tersinkronisasi':($last['status']==='ok'?'Sinkronisasi berhasil':($last['status']==='partial'?'Sinkronisasi perlu diperiksa':'Sinkronisasi gagal'))).'</strong><small>Integrasi otomatis · '.e($lastOk['created_at']??'-').'</small><a class="btn" href="?page=hope_sync">Sinkronisasi</a></div></div><div class="hope-stats">';
     foreach($stats as $i=>$stat)echo '<div class="hope-stat tone-'.$i.'"><span>'.e($stat[0]).'</span><strong>'.e((string)$stat[1]).'</strong></div>';echo '</div><div class="hope-panels"><section class="card"><h3>Akses Cepat</h3><div class="hope-quick">';
-    foreach(['hope_production'=>'Produksi BOM','hope_nonbom'=>'Non-BOM / Barang Jadi','hope_shipments'=>'Pengiriman Stok','hope_sync'=>'Sinkronisasi Produk'] as $p=>$label)if(can($p==='hope_shipments'?'sales_distribution':($p==='hope_sync'?'products':'production')))echo '<a href="?page='.$p.'">'.e($label).'<b>?</b></a>';
+    foreach(['hope_production'=>'Produksi BOM','hope_nonbom'=>'Non-BOM / Barang Jadi','hope_shipments'=>'Pengiriman Stok','hope_sync'=>'Sinkronisasi Produk'] as $p=>$label)if(can($p==='hope_shipments'?'sales_distribution':($p==='hope_sync'?'products':'production')))echo '<a href="?page='.$p.'">'.e($label).'<b>⊕</b></a>';
     $total=max(1,$ready);$a=$parts['bom']/$total*100;$b=$a+$parts['non_bom']/$total*100;
     echo '</div></section><section class="card"><h3>Komposisi Stok Produk HOPE</h3><div class="hope-composition"><div class="hope-donut" style="--a:'.$a.'%;--b:'.$b.'%"><strong>'.$ready.'<small>Produk</small></strong></div><div>';
-    foreach(['bom'=>'Hasil Produksi (BOM)','non_bom'=>'Hasil Produksi (Non-BOM)','ready'=>'Barang Jadi'] as $k=>$label)echo '<p>'.e($label).' <b>'.$parts[$k].' produk � '.round($parts[$k]/$total*100).'%</b></p>';
+    foreach(['bom'=>'Hasil Produksi (BOM)','non_bom'=>'Hasil Produksi (Non-BOM)','ready'=>'Barang Jadi'] as $k=>$label)echo '<p>'.e($label).' <b>'.$parts[$k].' produk · '.round($parts[$k]/$total*100).'%</b></p>';
     echo '</div></div></section></div><section class="card"><h3>Aktivitas Terakhir</h3><div class="table-scroll"><table><tr><th>Waktu</th><th>Produk</th><th>Aktivitas</th><th>Jumlah</th><th>Status</th></tr>';
     $rows=all("SELECT p.created_at,h.name,h.unit,p.qty,p.method activity,IF(p.reversed_at IS NULL,'Selesai','Dibatalkan') status FROM hope_productions p JOIN hope_products h ON p.product_id=h.id UNION ALL SELECT s.created_at,h.name,h.unit,s.qty,'Pengiriman',s.status FROM hope_shipments s JOIN hope_products h ON s.product_id=h.id ORDER BY created_at DESC LIMIT 10");
     foreach($rows as $r)echo '<tr><td>'.e($r['created_at']).'</td><td>'.e($r['name']).' '.hope_badge().'</td><td>'.e($r['activity']).'</td><td>'.dec($r['qty']).' '.e($r['unit']).'</td><td>'.hope_status($r['status']).'</td></tr>';if(!$rows)echo '<tr><td colspan="5">Belum ada aktivitas.</td></tr>';echo '</table></div></section>';
 }elseif($page==='hope_sync'){
-    echo '<h2>Sinkronisasi Produk HOPE</h2>';hope_form('sync');echo '<button class="btn">Sinkronisasi sekarang</button></form><div class="table-scroll"><table><tr><th>Produk</th><th>ID HOPe</th><th>Stok</th><th>Metode dan harga transfer</th></tr>';
-    foreach($products as $p){echo '<tr><td>'.e($p['name']).' '.hope_badge().(!empty($p['legacy_finished_id'])?'<small> � referensi legacy #'.(int)$p['legacy_finished_id'].'</small>':'').'</td><td>'.e($p['external_product_id']).'</td><td>'.dec(hope_stock((int)$p['id'])['qty']).' '.e($p['unit']).'</td><td>';hope_form('configure');echo '<input type="hidden" name="product_id" value="'.(int)$p['id'].'"><div class="actions"><select name="method">';foreach(['bom'=>'BOM','non_bom'=>'Non-BOM','ready'=>'Barang Jadi'] as $k=>$label)echo '<option value="'.$k.'" '.($p['production_method']===$k?'selected':'').'>'.$label.'</option>';echo '</select><input type="number" min="0" step="0.01" required name="transfer_price" value="'.e($p['transfer_price']??'').'"><button class="btn">Simpan</button></div></form></td></tr>';}echo '</table></div>';
+    echo '<h2>Sinkronisasi Produk HOPE</h2>';
+    $lastSync=one('SELECT status,detail,created_at FROM hope_sync_logs ORDER BY id DESC LIMIT 1');
+    if($lastSync) echo '<p>Sinkronisasi terakhir '.e($lastSync['created_at']).' · '.e($lastSync['status']).' · '.e($lastSync['detail']).'</p>';
+    hope_form('sync');echo '<button class="btn">Sinkronisasi sekarang</button></form><div class="table-scroll"><table><tr><th>Produk</th><th>ID HOPe</th><th>Stok</th><th>Metode dan harga transfer</th></tr>';
+    foreach($products as $p){echo '<tr><td>'.e($p['name']).' '.hope_badge().(!empty($p['legacy_finished_id'])?'<small> · referensi legacy #'.(int)$p['legacy_finished_id'].'</small>':'').'</td><td>'.e($p['external_product_id']).'</td><td>'.dec(hope_stock((int)$p['id'])['qty']).' '.e($p['unit']).'</td><td>';hope_form('configure');echo '<input type="hidden" name="product_id" value="'.(int)$p['id'].'"><div class="actions"><select name="method">';foreach(['bom'=>'BOM','non_bom'=>'Non-BOM','ready'=>'Barang Jadi'] as $k=>$label)echo '<option value="'.$k.'" '.($p['production_method']===$k?'selected':'').'>'.$label.'</option>';echo '</select><input type="number" min="0" step="0.01" required name="transfer_price" value="'.e($p['transfer_price']??'').'"><button class="btn">Simpan</button></div></form></td></tr>';}echo '</table></div>';
 }elseif($page==='hope_bom'){
     echo '<h2>Master BOM HOPE</h2><p>Jumlah bahan per satu unit hasil. Menyimpan akan mengganti resep untuk produksi berikutnya.</p>';hope_form('bom');hope_product_select($products);hope_raw_inputs($raw);echo '<button class="btn">Simpan BOM</button></form><h3>Resep tersimpan</h3><div class="table-scroll"><table><tr><th>Produk</th><th>Bahan bersama</th><th>Jumlah per unit</th></tr>';
     foreach(all('SELECT h.name product,r.name material,b.qty_per_unit,r.unit FROM hope_bom_items b JOIN hope_products h ON h.id=b.product_id JOIN raw_materials r ON r.id=b.raw_material_id ORDER BY h.name,r.name') as $r)echo '<tr><td>'.e($r['product']).' '.hope_badge().'</td><td>'.e($r['material']).' <span class="scope-badge shared">BERSAMA</span></td><td>'.dec($r['qty_per_unit']).' '.e($r['unit']).'</td></tr>';echo '</table></div>';

@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require_once __DIR__.'/helpers.php';
 require_once __DIR__.'/hope_schema.php';
+require_once __DIR__.'/hope_dapur_connection.php';
 
 const HOPE_API = 'https://hopenoodles.my.id/api/dapur.php';
 function hope_enabled(): bool { return !hope_schema_missing(db()); }
@@ -25,15 +26,16 @@ function hope_key(string $key): string {
     return $key;
 }
 function hope_api(string $action, ?array $body=null): array {
-    $key=(string)getenv('HOPE_DAPUR_API_TOKEN');
-    if(strlen($key)<32) throw new RuntimeException('Credential integrasi HOPE belum dikonfigurasi di server.');
-    $ch=curl_init(HOPE_API.'?action='.rawurlencode($action));
-    $opts=[CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>5,CURLOPT_TIMEOUT=>20,CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$key,'Content-Type: application/json','Accept: application/json'],CURLOPT_FOLLOWLOCATION=>false];
-    if($body!==null) { $opts[CURLOPT_POST]=true; $opts[CURLOPT_POSTFIELDS]=json_encode($body,JSON_THROW_ON_ERROR); }
-    curl_setopt_array($ch,$opts); $response=curl_exec($ch); $status=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE); curl_close($ch);
-    $data=is_string($response)?json_decode($response,true):null;
-    if($status<200 || $status>=300 || !is_array($data) || empty($data['ok'])) throw new RuntimeException('API HOPE tidak tersedia / menolak permintaan (HTTP '.$status.').');
-    return $data;
+    if (!in_array($action, ['status','products','shipment'], true)) throw new InvalidArgumentException('Aksi API tidak valid.');
+    return hope_dapur_request(HOPE_API.'?action='.rawurlencode($action), $body);
+}
+function hope_connection_status(): array {
+    $report = ['checked_at'=>date('Y-m-d H:i:s'), 'local_schema'=>false, 'token'=>hope_dapur_token_ready(), 'remote'=>null, 'error'=>''];
+    try { $report['local_schema'] = hope_enabled(); }
+    catch (Throwable $e) { $report['error'] = 'Pemeriksaan database Dapur gagal.'; }
+    try { $report['remote'] = hope_api('status'); }
+    catch (Throwable $e) { $report['error'] .= ($report['error'] !== '' ? ' ' : '').$e->getMessage(); }
+    return $report;
 }
 function hope_sync(): int {
     try{
@@ -42,19 +44,29 @@ function hope_sync(): int {
         $branches=$response['branches']??[];
         $count=hope_tx(function()use($products,$branches){
             foreach($branches as $b) if((int)($b['id']??0)>0 && trim((string)($b['branch_name']??''))!=='') execq('INSERT INTO hope_branches(id,name) VALUES(?,?) ON DUPLICATE KEY UPDATE name=VALUES(name)',[(int)$b['id'],$b['branch_name']]);
-            $n=0;
+            $n=0; $warnings=[]; $rawCount=0;
             foreach($products as $p){
                 if(($p['product_type']??'')!=='raw_material') continue;
+                $rawCount++;
                 $id=(int)($p['id']??0); $name=trim((string)($p['name']??'')); $unit=trim((string)($p['base_unit']??''));
-                if($id<=0 || $name==='' || $unit==='') throw new DomainException('Identitas master produk tidak lengkap.');
-                // Do not reinterpret or move stock in the legacy Adena catalog.
-                $legacy=all("SELECT id FROM finished_products WHERE source_store_id IS NULL AND source_product_id LIKE ? AND SUBSTRING_INDEX(source_product_id,':',-1)=?",['HOPE:%',(string)$id]);
+                if($id<=0 || $name==='' || $unit==='' || strlen($unit)>40 || strlen($name)>180){
+                    $warnings[]='Identitas produk tidak valid (ID '.$id.').'; continue;
+                }
                 $existing=one('SELECT id,unit FROM hope_products WHERE external_product_id=?',[$id]);
-                if($existing && $existing['unit']!==$unit) throw new DomainException('Satuan produk HOPE berubah; diperlukan rekonsiliasi mapping.');
-                if(count($legacy)>1) throw new DomainException('Mapping historis HOPE ambigu; diperlukan verifikasi manual.');
-                execq("INSERT INTO hope_products(external_product_id,name,unit,last_synced_at,legacy_finished_id) VALUES(?,?,?,NOW(),?) ON DUPLICATE KEY UPDATE name=VALUES(name),last_synced_at=NOW(),active=1",[$id,$name,$unit,$legacy[0]['id']??null]); $n++;
+                if($existing && $existing['unit']!==$unit){
+                    execq('UPDATE hope_products SET active=0 WHERE id=?',[(int)$existing['id']]);
+                    $warnings[]='Satuan produk #'.$id.' berubah. Produk dinonaktifkan sampai rekonsiliasi.'; continue;
+                }
+                $legacy=all("SELECT id FROM finished_products WHERE source_store_id IS NULL AND source_product_id LIKE ? AND SUBSTRING_INDEX(source_product_id,':',-1)=?",['HOPE:%',(string)$id]);
+                if(count($legacy)>1) $warnings[]='Referensi legacy produk #'.$id.' ambigu. Stok lama tidak dipindahkan.';
+                $legacyId=count($legacy)===1 ? (int)$legacy[0]['id'] : null;
+                execq("INSERT INTO hope_products(external_product_id,name,unit,last_synced_at,legacy_finished_id) VALUES(?,?,?,NOW(),?) ON DUPLICATE KEY UPDATE name=VALUES(name),last_synced_at=NOW(),active=1",[$id,$name,$unit,$legacyId]);
+                $n++;
             }
-            execq("INSERT INTO hope_sync_logs(status,detail) VALUES('ok',?)",[$n.' produk raw_material disinkronkan.']);
+            if($rawCount===0) $warnings[]='API tidak mengembalikan bahan baku.';
+            $detail=$n.' produk raw_material disinkronkan.';
+            if($warnings) $detail.=' '.count($warnings).' peringatan. '.implode(' ',array_slice($warnings,0,4));
+            execq("INSERT INTO hope_sync_logs(status,detail) VALUES(?,?)",[$warnings?'partial':'ok',substr($detail,0,500)]);
             return $n;
         }); return $count;
     }catch(Throwable $e){ execq("INSERT INTO hope_sync_logs(status,detail) VALUES('failed',?)",[substr($e->getMessage(),0,500)]); throw $e; }

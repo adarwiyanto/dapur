@@ -9,8 +9,10 @@ The files under `integration/hope/` are the companion HOPe repo files, not Dapur
    application. Open Penerimaan Dapur Adena in HOPe and Produksi HOPE in Dapur,
    confirm the database backup and use the activation button. It creates only
    missing integration tables; partial migrations can be retried.
-2. Set a shared high-entropy secret of at least 32 characters as
-   `HOPE_DAPUR_API_TOKEN` in both server environments. Never commit it.
+2. Configure the shared token on both servers using the environment or private
+   config.php as described in `docs/hope-dapur-integration.md`. Never commit it.
+   Deploy `core/hope_dapur_connection.php` with the HOPe companion files.
+   Use Periksa koneksi in both applications to verify readiness.
 3. Deploy the companion HOPe files at their relative paths. Grant inventory approval
    only to authorized receivers. Use HOPe's Penerimaan Dapur Adena page.
 4. Schedule `php tools/hope_sync.php` every five minutes on the Dapur server.
