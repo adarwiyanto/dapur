@@ -235,14 +235,17 @@ function sale_destination_from_post(): ?array {
 function dapur_transfer_catalog(): array {
  ensure_hope_transfer_schema();
  $out=[];
- foreach(all('SELECT id,name,unit,transfer_price FROM finished_products WHERE is_active=1 ORDER BY name') as $fp){ $out[]=['key'=>'finished:'.(int)$fp['id'],'type'=>'finished','id'=>(int)$fp['id'],'name'=>$fp['name'],'unit'=>$fp['unit']?:'pcs','price'=>(float)$fp['transfer_price'],'stock'=>stock_qty('finished',(int)$fp['id'])]; }
+ foreach(all('SELECT * FROM finished_products WHERE is_active=1 ORDER BY name') as $fp){ if(dapur_legacy_hope_product($fp)) continue; $out[]=['key'=>'finished:'.(int)$fp['id'],'type'=>'finished','id'=>(int)$fp['id'],'name'=>$fp['name'],'unit'=>$fp['unit']?:'pcs','price'=>(float)$fp['transfer_price'],'stock'=>stock_qty('finished',(int)$fp['id'])]; }
  foreach(all('SELECT id,name,unit,last_cost FROM raw_materials WHERE is_active=1 ORDER BY name') as $rm){ $out[]=['key'=>'raw:'.(int)$rm['id'],'type'=>'raw','id'=>(int)$rm['id'],'name'=>$rm['name'],'unit'=>$rm['unit']?:'pcs','price'=>(float)$rm['last_cost'],'stock'=>stock_qty('raw',(int)$rm['id'])]; }
  return $out;
+}
+function dapur_legacy_hope_product(array $row): bool {
+ return empty($row['source_store_id']) && stripos((string)($row['source_product_id']??''),'HOPE:')===0;
 }
 function dapur_item_by_key(string $key): ?array {
  [$type,$id]=array_pad(explode(':',$key,2),2,'0'); $id=(int)$id; if($id<=0) return null;
  if($type==='raw'){ $r=one('SELECT id,name,unit,last_cost FROM raw_materials WHERE id=? AND is_active=1',[$id]); if(!$r) return null; return ['type'=>'raw','id'=>$id,'name'=>$r['name'],'unit'=>$r['unit']?:'pcs','price'=>(float)$r['last_cost']]; }
- $r=one('SELECT id,name,unit,transfer_price FROM finished_products WHERE id=? AND is_active=1',[$id]); if(!$r) return null; return ['type'=>'finished','id'=>$id,'name'=>$r['name'],'unit'=>$r['unit']?:'pcs','price'=>(float)$r['transfer_price']];
+ $r=one('SELECT * FROM finished_products WHERE id=? AND is_active=1',[$id]); if(!$r||dapur_legacy_hope_product($r)) return null; return ['type'=>'finished','id'=>$id,'name'=>$r['name'],'unit'=>$r['unit']?:'pcs','price'=>(float)$r['transfer_price']];
 }
 
 function wants_ajax_response(): bool {
@@ -522,7 +525,7 @@ elseif($page==='bom'){
    $yield=(float)postval('yield_qty','1');
    if($yield<=0){ flash('Yield Qty harus lebih dari 0.','err'); redirect('?page=bom'.($id>0?'&edit='.$id:'')); }
    $fp=one('SELECT * FROM finished_products WHERE id=? AND is_active=1',[$finishedId]);
-   if(!$fp){ flash('Produk jadi tidak valid atau sedang hide.','err'); redirect('?page=bom'.($id>0?'&edit='.$id:'')); }
+   if(!$fp||dapur_legacy_hope_product($fp)){ flash('Produk jadi tidak valid atau sedang hide.','err'); redirect('?page=bom'.($id>0?'&edit='.$id:'')); }
    try{
     db()->beginTransaction();
     if($act==='update_bom'){
@@ -551,7 +554,7 @@ elseif($page==='bom'){
  }
  $editId=(int)($_GET['edit']??0); $edit=$editId>0?one('SELECT * FROM bom_headers WHERE id=?',[$editId]):null; $editItems=$edit?all('SELECT * FROM bom_items WHERE bom_id=? ORDER BY id',[(int)$edit['id']]):[];
  h2($edit?'Edit BOM':'BOM Backward Produk Jadi');
- $fps=all('SELECT * FROM finished_products WHERE is_active=1 ORDER BY name'); $rms=all('SELECT * FROM raw_materials WHERE is_active=1 ORDER BY name');
+ $fps=array_values(array_filter(all('SELECT * FROM finished_products WHERE is_active=1 ORDER BY name'),fn($p)=>!dapur_legacy_hope_product($p))); $rms=all('SELECT * FROM raw_materials WHERE is_active=1 ORDER BY name');
  echo '<form method="post">'.csrf_field().'<input type="hidden" name="act" value="'.($edit?'update_bom':'create_bom').'"><input type="hidden" name="id" value="'.(int)($edit['id']??0).'"><div class="form-grid"><p><label>Kode BOM<input name="bom_code" value="'.e($edit['bom_code']??'').'" placeholder="auto bila kosong"></label></p><p><label>Produk Jadi<select name="finished_product_id">';
  foreach($fps as $fp) echo '<option value="'.(int)$fp['id'].'" '.(((int)($edit['finished_product_id']??0)===(int)$fp['id'])?'selected':'').'>'.e($fp['name']).'</option>';
  echo '</select></label></p><p><label>Yield Qty<input name="yield_qty" type="number" step="0.0001" value="'.e((string)($edit['yield_qty']??'1')).'"></label></p><p><label>Catatan<input name="notes" value="'.e($edit['notes']??'').'"></label></p></div><table><tr><th>Bahan Baku</th><th>Qty kebutuhan</th></tr>';
@@ -576,8 +579,8 @@ elseif($page==='bom_hidden'){
 }
 elseif($page==='production'){
  if($_SERVER['REQUEST_METHOD']==='POST'){
-  $bom=one('SELECT * FROM bom_headers WHERE id=?',[(int)$_POST['bom_id']]); $qty=(float)postval('qty_produced','0');
-  if(!$bom||$qty<=0){flash('BOM/qty tidak valid','err');redirect('?page=production');}
+  $bom=one('SELECT b.*,fp.source_store_id,fp.source_product_id FROM bom_headers b JOIN finished_products fp ON fp.id=b.finished_product_id WHERE b.id=?',[(int)$_POST['bom_id']]); $qty=(float)postval('qty_produced','0');
+  if(!$bom||$qty<=0||dapur_legacy_hope_product($bom)){flash('BOM/qty tidak valid','err');redirect('?page=production');}
   $factor=$qty/(float)$bom['yield_qty'];
   foreach(all('SELECT * FROM bom_items WHERE bom_id=?',[(int)$bom['id']]) as $bi){$need=(float)$bi['qty']*$factor; if(stock_qty('raw',(int)$bi['raw_material_id'])+0.0001 < $need){flash('Stok bahan tidak cukup untuk produksi.','err');redirect('?page=production');}}
   try{ db()->beginTransaction();
@@ -591,7 +594,7 @@ elseif($page==='production'){
  }
  h2('Produksi dari BOM');
  echo '<form method="post" class="form-grid">'.csrf_field().'<p><label>Tanggal<input name="production_date" type="date" value="'.date('Y-m-d').'"></label></p><p><label>BOM<select name="bom_id">';
- foreach(all('SELECT b.*,fp.name product_name FROM bom_headers b JOIN finished_products fp ON fp.id=b.finished_product_id WHERE b.is_active=1 ORDER BY fp.name') as $b) echo '<option value="'.(int)$b['id'].'">'.e($b['bom_code'].' - '.$b['product_name']).'</option>';
+ foreach(all('SELECT b.*,fp.name product_name,fp.source_store_id,fp.source_product_id FROM bom_headers b JOIN finished_products fp ON fp.id=b.finished_product_id WHERE b.is_active=1 ORDER BY fp.name') as $b) if(!dapur_legacy_hope_product($b)) echo '<option value="'.(int)$b['id'].'">'.e($b['bom_code'].' - '.$b['product_name']).'</option>';
  echo '</select></label></p><p><label>Qty Produksi<input name="qty_produced" type="number" step="0.0001" required></label></p><p><label>Catatan<input name="notes"></label></p><p class="actions"><button class="btn">Posting Produksi</button><button type="button" class="btn light" data-history-open="production">Riwayat Produksi</button></p></form>';
 
  $hist=dapur_history_context('week');
